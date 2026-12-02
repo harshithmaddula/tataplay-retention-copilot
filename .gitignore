@@ -24,3 +24,10 @@ venv/
 # Operating system files
 .DS_Store
 Thumbs.db
+# Python generated files
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.env
+.env.*
