@@ -26,6 +26,8 @@ Run the following commands from the repository root using Python 3.11.
 5. Audit raw data: `python src/data_audit.py`
 6. Clean the datasets: `python src/data_cleaning.py`
 7. Create the SQLite database and execute SQL queries: `python src/database.py`
+8. Validate engineered features: `python src/features.py`
+9. Train and evaluate churn models: `python src/churn_prediction.py`
 
 Additional reproduction commands will be added as Parts B, C and D are implemented.
 
@@ -270,7 +272,37 @@ All Part A reference checkpoints were reproduced successfully.
 
 ## Part B
 
-Implementation pending.
+### B1. Business problem framing
+
+The objective is to predict whether a subscriber will churn in April 2026 using information available on or before 31 March 2026.
+
+The retention team uses these predictions to identify subscribers requiring proactive intervention.
+
+- Target: churned.
+- Problem type: binary classification.
+- False-negative cost: INR 1,200.
+- False-positive cost: INR 300.
+- Total subscribers: 2,400.
+- Churned subscribers: 514 (21.42%).
+- Retained subscribers: 1,886 (78.58%).
+
+### B2. Feature engineering
+
+Three additional features were derived from recharge history between 1 October 2025 and 31 March 2026.
+
+| Feature | Description | Mean | Missing |
+|---|---|---:|---:|
+| n_success_6m | Successful recharge count | 4.77 | 0 |
+| n_failed_6m | Failed recharge count | 0.59 | 0 |
+| recency_days | Days since last successful recharge | 20.66 | 76 |
+
+Subscribers without matching recharge records receive zero recharge counts. Recency remains missing when no successful recharge exists.
+
+The final modelling table contains 2,400 rows and 20 columns, including 16 valid input features, two leakage columns, the subscriber identifier and the target.
+
+**Numerical features:** tenure_months, age, add_on_count, monthly_recharge_inr, hours_watched_per_week, hd_hours_per_week, sports_hours_per_week, channels_watched, support_calls_90d, n_success_6m, n_failed_6m and recency_days.
+
+**Categorical features:** city, plan_id, payment_mode and auto
 
 ## Part C
 
