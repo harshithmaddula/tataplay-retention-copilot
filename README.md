@@ -28,6 +28,8 @@ Run the following commands from the repository root using Python 3.11.
 7. Create the SQLite database and execute SQL queries: `python src/database.py`
 8. Validate engineered features: `python src/features.py`
 9. Train and evaluate churn models: `python src/churn_prediction.py`
+10. Generate customer segments: `python src/segmentation.py`
+11. Train spend models and generate retention priorities: `python src/spend_prediction.py`
 
 Additional reproduction commands will be added as Parts B, C and D are implemented.
 
@@ -306,7 +308,215 @@ The final modelling table contains 2,400 rows and 20 columns, including 16 valid
 
 ## Part C
 
-Implementation pending.
+### C1. K-means clustering
+
+All 2,400 subscribers were clustered using three numerical features:
+
+- tenure_months
+- hours_watched_per_week
+- monthly_recharge_inr
+
+StandardScaler was used to prevent differences in feature units from dominating Euclidean distances. K-means was fitted with random_state=42 and n_init=10.
+
+Churn labels were excluded from clustering and used only for subsequent segment profiling.
+
+| K | Inertia | Silhouette | Inertia reduction (%) |
+|---:|---:|---:|---:|
+| 2 | 3728.2189 | 0.4199 | — |
+| 3 | 2812.9584 | 0.3464 | 24.5495 |
+| 4 | 2193.9332 | 0.3400 | 22.0062 |
+| 5 | 1781.0921 | 0.3434 | 18.8174 |
+| 6 | 1502.4758 | 0.3440 | 15.6430 |
+| 7 | 1292.8304 | 0.3638 | 13.9533 |
+| 8 | 1191.4169 | 0.3355 | 7.8443 |
+
+Although K=2 achieves the highest silhouette score, K=4 provides a practical balance between decreasing inertia and business interpretability. Four segments allow the retention team to distinguish premium, loyal, value-conscious and at-risk subscribers.
+
+### C2. Segment profiling
+
+| Segment ID | Segment name | Size | Mean tenure | Mean weekly viewing | Mean recharge (INR) | Churn rate (%) |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | Value-Conscious | 593 | 23.5835 | 7.0771 | 301.3255 | 22.4283 |
+| 1 | Loyal | 543 | 34.1621 | 22.2389 | 559.7274 | 13.4438 |
+| 2 | Premium | 480 | 34.2021 | 33.6390 | 942.3229 | 10.6250 |
+| 3 | At-Risk | 784 | 6.3163 | 14.8508 | 513.5077 | 32.7806 |
+
+**Recommended actions**
+
+| Segment | Recommended action |
+|---|---|
+| Value-Conscious | Recommend affordable plans and relevant add-on packs. |
+| Loyal | Reward continued subscription and long-term loyalty. |
+| Premium | Provide priority support and personalized premium benefits. |
+| At-Risk | Initiate proactive retention outreach. |
+
+The At-Risk segment has the shortest average tenure and the highest observed churn rate. Premium subscribers have the highest average monthly recharge and the lowest observed churn rate.
+
+### C3. Manual assignment of a new subscriber
+
+The new subscriber has a tenure of 4 months, weekly viewing of 15 hours and a monthly recharge of INR 520.
+
+Standardization was calculated manually using z = (x - mean) / standard deviation.
+
+| Feature | Raw value | Mean | Standard deviation | Standardized value |
+|---|---:|---:|---:|---:|
+| Tenure | 4 | 22.460000 | 15.303351 | -1.206272 |
+| Weekly viewing | 15 | 18.359208 | 10.413543 | -0.322581 |
+| Monthly recharge | 520 | 557.301250 | 261.045940 | -0.142892 |
+
+Euclidean distance was calculated manually between the standardized subscriber vector and each cluster centroid.
+
+| Segment | Tenure centroid | Viewing centroid | Recharge centroid | Distance |
+|---|---:|---:|---:|---:|
+| At-Risk | -1.055969 | -0.337899 | -0.166713 | 0.152947 |
+| Value-Conscious | 0.073414 | -1.083411 | -0.980578 | 1.708266 |
+| Loyal | 0.762852 | 0.372675 | 0.007458 | 2.093665 |
+| Premium | 0.767288 | 1.467296 | 1.474919 | 3.117035 |
+
+The nearest centroid belongs to segment 3, At-Risk. The manual assignment agrees exactly with KMeans.predict().
+
+The segment output was saved to outputs/segments.csv with 2,400 rows and columns subscriber_id, segment_id and segment_name.
+
+### C4. Correlation and multicollinearity
+
+| Feature pair | Pearson correlation |
+|---|---:|
+| Weekly viewing and HD viewing | 0.9788 |
+| Weekly viewing and sports viewing | 0.9469 |
+| Weekly viewing and channels watched | 0.9378 |
+| HD viewing and sports viewing | 0.9267 |
+| HD viewing and channels watched | 0.9208 |
+| Sports viewing and channels watched | 0.8914 |
+
+Five feature pairs have absolute correlation greater than 0.9.
+
+Multicollinearity makes individual regression coefficients sensitive to small changes in training data because correlated features contain overlapping information. Regularization can improve coefficient stability without substantially reducing predictive performance.
+
+### C5. Spend regression
+
+The objective is to predict next_cycle_recharge_inr for subscribers who remain subscribed.
+
+Only the 1,886 retained subscribers were used to train and evaluate the spend models because churned subscribers have no observed next-cycle recharge.
+
+Seven numerical features were used:
+
+- monthly_recharge_inr
+- tenure_months
+- hours_watched_per_week
+- hd_hours_per_week
+- sports_hours_per_week
+- channels_watched
+- support_calls_90d
+
+An 80:20 train-test split with random_state=42 produced 1,508 training records and 378 test records.
+
+Each regression model was fitted within a Pipeline containing StandardScaler.
+
+Ridge and Lasso were tuned using GridSearchCV with five-fold cross-validation and R-squared scoring.
+
+Alpha search space: [0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30, 100].
+
+| Model | Best alpha | Mean CV R² | CV std | Test R² | MAE (INR) | RMSE (INR) |
+|---|---:|---:|---:|---:|---:|---:|
+| Linear Regression | — | 0.994115 | 0.000737 | 0.992995 | 20.156735 | 24.701481 |
+| Ridge | 0.01 | 0.994115 | 0.000737 | 0.992995 | 20.156357 | 24.701032 |
+| Lasso | 0.10 | 0.994121 | 0.000742 | 0.993025 | 20.113494 | 24.648755 |
+
+All three models achieve approximately 0.993 test R-squared. Lasso provides marginally lower prediction errors, while the tuned Ridge model is used for the required revenue-at-risk calculation.
+
+### C6. Regularization and feature selection
+
+Standardized regression coefficients:
+
+| Feature | Linear Regression | Ridge | Lasso |
+|---|---:|---:|---:|
+| monthly_recharge_inr | 269.901862 | 269.897828 | 269.599989 |
+| tenure_months | 0.008462 | 0.008374 | 0.000000 |
+| hours_watched_per_week | -5.194177 | -5.181962 | 0.000000 |
+| hd_hours_per_week | 33.833358 | 33.825955 | 30.980261 |
+| sports_hours_per_week | 25.160080 | 25.158235 | 23.867188 |
+| channels_watched | 0.981151 | 0.980963 | 0.000000 |
+| support_calls_90d | -1.025967 | -1.025946 | -0.930926 |
+
+Lasso reduces three coefficients to exactly zero:
+
+- tenure_months
+- hours_watched_per_week
+- channels_watched
+
+Lasso's L1 penalty performs feature selection by shrinking some coefficients to zero. Ridge's L2 penalty shrinks coefficients without generally eliminating features.
+
+### C7. Coefficient stability experiment
+
+Five 80% subsamples of the regression training data were generated using random states 0 through 4. Each subsample contained 1,206 records.
+
+Linear Regression and Ridge with alpha=30 were fitted independently on each subsample. The standardized coefficient of hours_watched_per_week was recorded.
+
+| Random state | Linear Regression | Ridge (alpha=30) |
+|---:|---:|---:|
+| 0 | -5.731495 | 13.259816 |
+| 1 | -1.712164 | 15.553740 |
+| 2 | -4.838557 | 13.581189 |
+| 3 | -7.736449 | 13.023673 |
+| 4 | -4.733469 | 13.786055 |
+
+| Metric | Linear Regression | Ridge |
+|---|---:|---:|
+| Population coefficient standard deviation | 1.945144 | 0.895522 |
+
+Ridge reduces coefficient variability by 53.96%, demonstrating improved stability under multicollinearity.
+
+Alpha=30 is used specifically for this stability experiment. The spend prediction model retains its cross-validation-selected alpha=0.01.
+
+### C8. Revenue-at-risk ranking
+
+The 480 subscribers in the Part B test set were scored using the selected churn model and the tuned Ridge spend model.
+
+Revenue at risk = churn probability × predicted next-cycle recharge.
+
+| Subscriber | Churn probability | Predicted recharge (INR) | Revenue at risk (INR) | Segment | Churned |
+|---|---:|---:|---:|---|---:|
+| TP00798 | 0.817617 | 973.55 | 796.00 | Premium | 1 |
+| TP02346 | 0.727023 | 1012.06 | 735.79 | Premium | 1 |
+| TP02228 | 0.582773 | 1194.10 | 695.89 | Premium | 1 |
+| TP00923 | 0.531902 | 1298.76 | 690.81 | Premium | 1 |
+| TP00986 | 0.704551 | 908.66 | 640.20 | At-Risk | 1 |
+| TP00453 | 0.575806 | 1037.07 | 597.15 | At-Risk | 1 |
+| TP00061 | 0.688686 | 866.39 | 596.67 | At-Risk | 1 |
+| TP01620 | 0.653276 | 893.39 | 583.63 | At-Risk | 1 |
+| TP00188 | 0.657227 | 784.09 | 515.33 | Loyal | 1 |
+| TP02317 | 0.442878 | 1116.04 | 494.27 | Premium | 1 |
+| TP01548 | 0.366243 | 1320.75 | 483.71 | Premium | 0 |
+| TP01015 | 0.402137 | 1195.13 | 480.60 | Premium | 0 |
+| TP00834 | 0.651290 | 726.82 | 473.37 | At-Risk | 1 |
+| TP00447 | 0.443485 | 1059.25 | 469.76 | At-Risk | 0 |
+| TP02113 | 0.745417 | 621.59 | 463.35 | Loyal | 1 |
+
+**Priority ranking summary**
+
+| Metric | Result |
+|---|---:|
+| Subscribers scored | 480 |
+| Total estimated revenue at risk (INR) | 63,005.13 |
+| Top 15 estimated revenue at risk (INR) | 8,716.53 |
+| Actual churners in top 15 | 12 |
+| Top 15 churn rate | 80.00% |
+| Test-set churn rate | 21.46% |
+| Churn concentration lift | 3.73x |
+
+The top 15 contains seven Premium, six At-Risk and two Loyal subscribers.
+
+The priority list exceeds the acceptance requirement of at least nine actual churners.
+
+The list is built from test-set subscribers whose outcomes are already known, so it illustrates the ranking method and is not a forward-looking evaluation. Spend predictions for churned subscribers represent hypothetical recharge amounts had they remained subscribed.
+
+### C9. Generated artifacts
+
+- outputs/segments.csv: 2,400 subscriber segment assignments.
+- outputs/retention_priority.csv: 15 subscribers ranked by revenue at risk.
+
+All Part C acceptance criteria were satisfied.
+
 
 ## Part D
 
